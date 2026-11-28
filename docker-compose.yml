@@ -1,0 +1,11 @@
+services:
+  instasave:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      PUBLIC_MODE: "1"
+      FILE_TTL_HOURS: "3"
+      MAX_CONCURRENT_JOBS: "2"
+      RATE_LIMIT_PER_MIN: "12"
+    restart: unless-stopped

@@ -65,6 +65,8 @@ const state = {
   statusTimer: null,
   lastUrl: '',
   downloadsDir: '',
+  publicMode: false,
+  ttlHours: 0,
 };
 
 function saveSettings() {
@@ -101,6 +103,30 @@ async function api(path, options = {}) {
   return data;
 }
 
+/* ---------------------------------------------------------------- modo público */
+let publicUiApplied = false;
+
+function applyPublicUi() {
+  if (publicUiApplied) return;
+  publicUiApplied = true;
+
+  const sel = $('#cookies');
+  [...sel.querySelectorAll('option')].forEach((o) => {
+    if (o.value !== 'none' && o.value !== 'file') o.remove();
+  });
+  if (!['none', 'file'].includes(state.settings.cookies)) {
+    state.settings.cookies = 'none';
+    saveSettings();
+  }
+  const hint = sel.closest('.field').querySelector('.field-hint');
+  if (hint) {
+    hint.textContent = 'En la versión pública no se pueden leer las cookies de tu navegador: exporta un cookies.txt y súbelo aquí. Se guarda aislado para tu sesión y se borra a las 24 h.';
+  }
+  $('#footerNote').innerHTML = state.ttlHours
+    ? `Servicio público · los archivos se borran del servidor a las ${state.ttlHours} h`
+    : 'Servicio público';
+}
+
 /* ---------------------------------------------------------------- estado del motor */
 async function refreshStatus() {
   try {
@@ -124,7 +150,19 @@ async function refreshStatus() {
     }
 
     state.downloadsDir = s.downloadsDir;
-    $('#downloadsDir').textContent = s.downloadsDir;
+    state.publicMode = !!s.publicMode;
+    state.ttlHours = s.ttlHours || 0;
+    document.body.classList.toggle('public', state.publicMode);
+    if (s.downloadsDir) $('#downloadsDir').textContent = s.downloadsDir;
+    if (state.publicMode) applyPublicUi();
+
+    const note = $('#libNote');
+    if (state.publicMode && state.ttlHours) {
+      note.textContent = `Se borran del servidor a las ${state.ttlHours} h`;
+      note.hidden = false;
+    } else {
+      note.hidden = true;
+    }
     $('#engineInfo').textContent = s.engine.version ? `yt-dlp ${s.engine.version}${s.ffmpeg ? ' · ffmpeg OK' : ' · sin ffmpeg'}` : (s.engine.message || '…');
     $('#updateEngine').disabled = s.engine.state === 'downloading';
 
@@ -336,7 +374,7 @@ function renderJob(job) {
       <div class="pg-meta"><span>${files.map((f) => esc(f.name)).join(' · ')}</span><span>${fmtBytes(files.reduce((a, f) => a + (f.size || 0), 0))}</span></div>
       <div class="pv-actions">
         ${files.map((f) => `<a class="btn-link" href="/api/library/file?name=${encodeURIComponent(f.name)}&dl=1">${ICON.download}<span>${esc(f.name.length > 34 ? f.name.slice(0, 31) + '…' : f.name)}</span></a>`).join('')}
-        <button class="ghost" id="revealBtn" type="button">${ICON.folder} Ver en carpeta</button>
+        ${state.publicMode ? '' : `<button class="ghost" id="revealBtn" type="button">${ICON.folder} Ver en carpeta</button>`}
       </div>`;
     const rb = $('#revealBtn');
     if (rb) rb.addEventListener('click', () => revealFile(files[0] ? files[0].name : null));
@@ -409,7 +447,7 @@ async function loadLibrary() {
           <div class="lib-actions">
             <a class="icon-btn" href="/api/library/file?name=${encodeURIComponent(f.name)}" target="_blank" rel="noopener" title="Reproducir">${ICON.play}</a>
             <a class="icon-btn" href="/api/library/file?name=${encodeURIComponent(f.name)}&dl=1" title="Descargar">${ICON.download}</a>
-            <button class="icon-btn" data-reveal="${esc(f.name)}" title="Ver en carpeta">${ICON.folder}</button>
+            ${state.publicMode ? '' : `<button class="icon-btn" data-reveal="${esc(f.name)}" title="Ver en carpeta">${ICON.folder}</button>`}
             <button class="icon-btn" data-del="${esc(f.name)}" title="Eliminar">${ICON.trash}</button>
           </div>
         </li>`;
@@ -435,6 +473,7 @@ async function loadLibrary() {
 }
 
 async function revealFile(name) {
+  if (state.publicMode) return;
   try {
     await api('/api/reveal', { method: 'POST', body: JSON.stringify({ name: name || null }) });
   } catch (e) { toast(e.message, 'bad'); }

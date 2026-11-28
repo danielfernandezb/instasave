@@ -119,7 +119,7 @@
         </select>
       </div>
 
-      <div class="field">
+      <div class="field local-only">
         <label>Carpeta de descargas</label>
         <div class="path-box">
           <code id="downloadsDir">…</code>
@@ -127,7 +127,7 @@
         </div>
       </div>
 
-      <div class="field">
+      <div class="field local-only">
         <label>Motor de descarga</label>
         <div class="path-box">
           <code id="engineInfo">…</code>
@@ -140,6 +140,7 @@
   <section class="card library">
     <div class="library-head">
       <h2>Descargas recientes</h2>
+      <span class="lib-note" id="libNote" hidden></span>
       <button id="refreshLibrary" class="ghost small" type="button">Actualizar</button>
     </div>
     <ul id="libraryList" class="library-list">
@@ -149,7 +150,7 @@
 </main>
 
 <footer>
-  <span>Se ejecuta solo en tu equipo · los archivos se guardan en <code>descargas/</code></span>
+  <span id="footerNote">Se ejecuta solo en tu equipo · los archivos se guardan en <code>descargas/</code></span>
 </footer>
 
 <div id="toasts" class="toasts" aria-live="assertive"></div>

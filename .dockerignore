@@ -1,0 +1,10 @@
+.git
+.gitignore
+node_modules
+bin
+descargas
+.tmp
+.cookies
+cookies.txt
+*.md
+.vscode

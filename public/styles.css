@@ -119,6 +119,8 @@ main {
 
 .hidden { display: none !important; }
 
+body.public .local-only { display: none !important; }
+
 /* ---------------------------------------------------------------- buscador */
 .search > label {
   display: block;
@@ -374,6 +376,7 @@ button svg { width: 17px; height: 17px; }
 /* ---------------------------------------------------------------- biblioteca */
 .library-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
 .library-head h2 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.2px; }
+.lib-note { flex: 1; text-align: right; font-size: 11.5px; color: var(--dim); }
 .library-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-height: 380px; overflow-y: auto; }
 .library-list .empty { color: var(--dim); font-size: 13px; padding: 14px 2px; }
 .lib-item {

@@ -16,3 +16,6 @@ cookies.txt
 .DS_Store
 Thumbs.db
 *.log
+
+# Cookies por sesión (modo público)
+.cookies/

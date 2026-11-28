@@ -18,17 +18,29 @@ const BIN_DIR = path.join(ROOT, 'bin');
 const YTDLP = path.join(BIN_DIR, process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
 const DOWNLOADS = path.join(ROOT, 'descargas');
 const TMP = path.join(ROOT, '.tmp');
+const COOKIES_DIR = path.join(ROOT, '.cookies');
 const COOKIES_FILE = path.join(ROOT, 'cookies.txt');
 const PUBLIC = path.join(ROOT, 'public');
-const START_PORT = Number(process.env.PORT || 4321);
 
-const YTDLP_URL = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe';
+// ---------------------------------------------------------------- configuración
+const IS_PUBLIC = process.env.PUBLIC_MODE === '1';
+const HOST = process.env.HOST || (IS_PUBLIC ? '0.0.0.0' : '127.0.0.1');
+const START_PORT = Number(process.env.PORT || 4321);
+const FILE_TTL_HOURS = Number(process.env.FILE_TTL_HOURS || (IS_PUBLIC ? 3 : 0));
+const MAX_JOBS = Math.max(1, Number(process.env.MAX_CONCURRENT_JOBS || (IS_PUBLIC ? 2 : 4)));
+const RATE_LIMIT = Math.max(1, Number(process.env.RATE_LIMIT_PER_MIN || (IS_PUBLIC ? 12 : 120)));
+
+const YTDLP_ASSET =
+  process.platform === 'win32' ? 'yt-dlp.exe' :
+  process.platform === 'darwin' ? 'yt-dlp_macos' : 'yt-dlp_linux';
+const YTDLP_URL = `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${YTDLP_ASSET}`;
 
 // ---------------------------------------------------------------- estado
 const engine = { state: 'checking', message: 'Comprobando motor…', version: null, progress: 0 };
 let ffmpegOk = false;
 const jobs = new Map();
 const thumbCache = new Map();
+const rateHits = new Map();
 const MAX_THUMBS = 120;
 
 // ---------------------------------------------------------------- helpers
@@ -49,6 +61,51 @@ const text = (res, code, msg) => {
 };
 
 const posix = (p) => p.split(path.sep).join('/');
+
+// ---------------------------------------------------------------- clientes
+const CLIENT_RE = /(?:^|;\s*)isid=([a-f0-9]{32})/;
+
+function clientId(req, res) {
+  const m = (req.headers.cookie || '').match(CLIENT_RE);
+  if (m) return m[1];
+  const id = crypto.randomBytes(16).toString('hex');
+  res.setHeader('Set-Cookie', `isid=${id}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax`);
+  return id;
+}
+
+function clientIp(req) {
+  const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return fwd || req.socket.remoteAddress || 'desconocido';
+}
+
+function allowRequest(ip) {
+  const now = Date.now();
+  const arr = (rateHits.get(ip) || []).filter((t) => now - t < 60000);
+  if (arr.length >= RATE_LIMIT) {
+    rateHits.set(ip, arr);
+    return false;
+  }
+  arr.push(now);
+  rateHits.set(ip, arr);
+  if (rateHits.size > 5000) rateHits.clear();
+  return true;
+}
+
+/** Carpeta de descargas del visitante (aislada solo en modo público). */
+function userDir(id) {
+  return IS_PUBLIC ? path.join(DOWNLOADS, id) : DOWNLOADS;
+}
+
+/** cookies.txt del visitante. En local se usa el archivo de la raíz. */
+function cookiesPath(id) {
+  return IS_PUBLIC ? path.join(COOKIES_DIR, `${id}.txt`) : COOKIES_FILE;
+}
+
+function runningJobs() {
+  let n = 0;
+  for (const j of jobs.values()) if (j.status === 'running') n++;
+  return n;
+}
 
 function readBody(req, limit = 2 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
@@ -103,7 +160,13 @@ function runCmd(cmd, args, { timeout = 120000, maxBuffer = 64 * 1024 * 1024 } = 
   });
 }
 
-const runYtdlp = (args, opts) => runCmd(YTDLP, args, opts);
+function ytdlpCmd() {
+  if (process.env.YTDLP_PATH) return process.env.YTDLP_PATH;
+  if (fs.existsSync(YTDLP)) return YTDLP;
+  return 'yt-dlp';
+}
+
+const runYtdlp = (args, opts) => runCmd(ytdlpCmd(), args, opts);
 
 // ---------------------------------------------------------------- motor
 async function downloadEngine() {
@@ -137,9 +200,12 @@ async function ensureEngine(force = false) {
   engine.state = 'checking';
   engine.message = 'Comprobando motor…';
   try {
-    if (force || !fs.existsSync(YTDLP)) await downloadEngine();
-    const v = await runYtdlp(['--version'], { timeout: 30000 });
-    if (v.code !== 0) throw new Error(v.err.trim() || 'yt-dlp no responde');
+    let v = force ? { code: -1 } : await runYtdlp(['--version'], { timeout: 30000 });
+    if (v.code !== 0) {
+      await downloadEngine();
+      v = await runYtdlp(['--version'], { timeout: 30000 });
+    }
+    if (v.code !== 0) throw new Error((v.err || '').trim() || 'yt-dlp no responde');
     engine.version = v.out.trim().split(/\r?\n/)[0];
     engine.state = 'ready';
     engine.message = `Motor listo (${engine.version})`;
@@ -180,10 +246,11 @@ function normalizeInstagramUrl(input) {
   return u.toString();
 }
 
-function cookiesArgs(cookies) {
+function cookiesArgs(cookies, id) {
   if (!cookies || cookies === 'none') return [];
   if (cookies === 'file') {
-    return fs.existsSync(COOKIES_FILE) ? ['--cookies', COOKIES_FILE] : [];
+    const file = cookiesPath(id);
+    return fs.existsSync(file) ? ['--cookies', file] : [];
   }
   const allowed = new Set(['chrome', 'edge', 'firefox', 'brave', 'opera', 'vivaldi', 'chromium', 'safari', 'whale']);
   if (allowed.has(cookies)) return ['--cookies-from-browser', cookies];
@@ -258,9 +325,9 @@ function toItem(j, fallbackUrl) {
   };
 }
 
-async function extractInfo(url, cookies) {
+async function extractInfo(url, cookies, cid) {
   const r = await runYtdlp(
-    ['-J', '--no-warnings', '--no-colors', '--no-call-home', ...cookiesArgs(cookies), '--', url],
+    ['-J', '--no-warnings', '--no-colors', '--no-call-home', ...cookiesArgs(cookies, cid), '--', url],
     { timeout: 90000, maxBuffer: 48 * 1024 * 1024 }
   );
   if (r.code !== 0 || !r.out.trim()) throw new Error(friendlyError(r.err || r.out));
@@ -293,7 +360,7 @@ async function extractInfo(url, cookies) {
     if (needsResolve && item.url && /^https?:/i.test(item.url)) {
       try {
         const sub = await runYtdlp(
-          ['-J', '--no-warnings', '--no-colors', ...cookiesArgs(cookies), '--', item.url],
+          ['-J', '--no-warnings', '--no-colors', ...cookiesArgs(cookies, cid), '--', item.url],
           { timeout: 60000, maxBuffer: 16 * 1024 * 1024 }
         );
         if (sub.code === 0 && sub.out.trim()) {
@@ -337,15 +404,16 @@ function uniquePath(dir, name) {
   return candidate;
 }
 
-async function moveResults(job, tmpDir) {
+async function moveResults(tmpDir, outDir) {
   const files = [];
+  await fsp.mkdir(outDir, { recursive: true });
   const entries = await fsp.readdir(tmpDir).catch(() => []);
   for (const name of entries) {
     if (/\.(part|ytdl|temp)$/i.test(name)) continue;
     const src = path.join(tmpDir, name);
     const st = await fsp.stat(src).catch(() => null);
     if (!st || !st.isFile()) continue;
-    const dest = uniquePath(DOWNLOADS, name);
+    const dest = uniquePath(outDir, name);
     await fsp.rename(src, dest);
     files.push({ name: path.basename(dest), size: st.size, mtime: Date.now() });
   }
@@ -360,13 +428,15 @@ function pruneJobs() {
   }
 }
 
-function startDownload({ url, mode, quality, cookies }) {
+function startDownload({ url, mode, quality, cookies, cid }) {
   const id = crypto.randomUUID();
   const tmpDir = path.join(TMP, id);
+  const outDir = userDir(cid);
   fs.mkdirSync(tmpDir, { recursive: true });
 
   const job = {
     id,
+    cid,
     url,
     mode: mode === 'audio' ? 'audio' : 'video',
     quality: quality || 'best',
@@ -401,10 +471,10 @@ function startDownload({ url, mode, quality, cookies }) {
   } else {
     args.push('-f', formatSelector(job.quality), '--merge-output-format', 'mp4');
   }
-  args.push(...cookiesArgs(cookies));
+  args.push(...cookiesArgs(cookies, cid));
   args.push('--', url);
 
-  const child = spawn(YTDLP, args, { windowsHide: true });
+  const child = spawn(ytdlpCmd(), args, { windowsHide: true });
   job._child = child;
 
   const pushLog = (line) => {
@@ -463,7 +533,7 @@ function startDownload({ url, mode, quality, cookies }) {
     }
     try {
       job.phase = 'Guardando…';
-      const files = await moveResults(job, tmpDir);
+      const files = await moveResults(tmpDir, outDir);
       await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
       if (!files.length) {
         job.status = 'error';
@@ -549,16 +619,17 @@ const MIME = {
   '.mov': 'video/quicktime',
 };
 
-function safeLibraryPath(name) {
+function safeLibraryPath(cid, name) {
   if (typeof name !== 'string' || !name) return null;
   if (name.includes('/') || name.includes('\\') || name.includes('..')) return null;
-  const p = path.join(DOWNLOADS, name);
-  if (!p.startsWith(DOWNLOADS)) return null;
+  const dir = userDir(cid);
+  const p = path.join(dir, name);
+  if (!p.startsWith(dir)) return null;
   return p;
 }
 
-async function serveLibraryFile(req, res, name, download) {
-  const p = safeLibraryPath(name);
+async function serveLibraryFile(req, res, cid, name, download) {
+  const p = safeLibraryPath(cid, name);
   if (!p) return text(res, 400, 'Nombre inválido');
   const st = await fsp.stat(p).catch(() => null);
   if (!st || !st.isFile()) return text(res, 404, 'Archivo no encontrado');
@@ -594,12 +665,13 @@ async function serveLibraryFile(req, res, name, download) {
   fs.createReadStream(p).pipe(res);
 }
 
-async function listLibrary() {
-  const names = await fsp.readdir(DOWNLOADS).catch(() => []);
+async function listLibrary(cid) {
+  const dir = userDir(cid);
+  const names = await fsp.readdir(dir).catch(() => []);
   const out = [];
   for (const name of names) {
     if (name.startsWith('.')) continue;
-    const st = await fsp.stat(path.join(DOWNLOADS, name)).catch(() => null);
+    const st = await fsp.stat(path.join(dir, name)).catch(() => null);
     if (!st || !st.isFile()) continue;
     out.push({ name, size: st.size, mtime: st.mtimeMs, ext: path.extname(name).slice(1).toLowerCase() });
   }
@@ -628,18 +700,24 @@ async function serveStatic(res, pathname) {
 async function handle(req, res) {
   const u = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const p = u.pathname;
+  const cid = clientId(req, res);
+  const ip = clientIp(req);
 
   if (req.method === 'GET' && p === '/api/status') {
     return json(res, 200, {
       engine: { state: engine.state, message: engine.message, version: engine.version, progress: engine.progress },
       ffmpeg: ffmpegOk,
-      hasCookiesFile: fs.existsSync(COOKIES_FILE),
-      downloadsDir: DOWNLOADS,
+      hasCookiesFile: fs.existsSync(cookiesPath(cid)),
+      downloadsDir: IS_PUBLIC ? null : DOWNLOADS,
       platform: process.platform,
+      publicMode: IS_PUBLIC,
+      ttlHours: FILE_TTL_HOURS,
+      maxConcurrent: MAX_JOBS,
     });
   }
 
   if (req.method === 'POST' && p === '/api/update') {
+    if (IS_PUBLIC) return json(res, 403, { error: 'No disponible en la versión pública.' });
     ensureEngine(true).catch(() => {});
     return json(res, 202, { ok: true });
   }
@@ -652,11 +730,12 @@ async function handle(req, res) {
 
   if (req.method === 'POST' && p === '/api/info') {
     if (engine.state !== 'ready') return json(res, 503, { error: 'El motor todavía se está preparando. Espera unos segundos.' });
+    if (!allowRequest(ip)) return json(res, 429, { error: 'Demasiadas peticiones. Espera un minuto e inténtalo de nuevo.' });
     const body = await readBody(req);
     const url = normalizeInstagramUrl(body.url);
     if (!url) return json(res, 400, { error: 'Pega un enlace válido de Instagram (publicación, reel o IGTV).' });
     try {
-      const info = await extractInfo(url, body.cookies);
+      const info = await extractInfo(url, body.cookies, cid);
       return json(res, 200, info);
     } catch (e) {
       return json(res, 422, { error: friendlyError(e.message) });
@@ -665,27 +744,31 @@ async function handle(req, res) {
 
   if (req.method === 'POST' && p === '/api/download') {
     if (engine.state !== 'ready') return json(res, 503, { error: 'El motor todavía se está preparando. Espera unos segundos.' });
+    if (!allowRequest(ip)) return json(res, 429, { error: 'Demasiadas peticiones. Espera un minuto e inténtalo de nuevo.' });
     const body = await readBody(req);
     const url = normalizeInstagramUrl(body.url);
     if (!url) return json(res, 400, { error: 'Enlace de Instagram inválido.' });
     if (body.mode === 'audio' && !ffmpegOk) {
       return json(res, 400, { error: 'Para descargar solo audio hace falta ffmpeg. Descarga el video o instala ffmpeg.' });
     }
-    const job = startDownload({ url, mode: body.mode, quality: body.quality, cookies: body.cookies });
+    if (runningJobs() >= MAX_JOBS) {
+      return json(res, 429, { error: 'El servidor está ocupado con otras descargas. Prueba en unos segundos.' });
+    }
+    const job = startDownload({ url, mode: body.mode, quality: body.quality, cookies: body.cookies, cid });
     return json(res, 202, { id: job.id });
   }
 
   if (req.method === 'GET' && p.startsWith('/api/job/')) {
     const id = p.slice('/api/job/'.length).split('/')[0];
     const job = jobs.get(id);
-    if (!job) return json(res, 404, { error: 'Descarga no encontrada.' });
+    if (!job || job.cid !== cid) return json(res, 404, { error: 'Descarga no encontrada.' });
     return json(res, 200, publicJob(job));
   }
 
   if (req.method === 'POST' && p.startsWith('/api/job/') && p.endsWith('/cancel')) {
     const id = p.slice('/api/job/'.length, -'/cancel'.length);
     const job = jobs.get(id);
-    if (!job) return json(res, 404, { error: 'Descarga no encontrada.' });
+    if (!job || job.cid !== cid) return json(res, 404, { error: 'Descarga no encontrada.' });
     if (job._child) {
       job.status = 'cancelled';
       job.phase = 'Cancelado';
@@ -695,17 +778,17 @@ async function handle(req, res) {
   }
 
   if (req.method === 'GET' && p === '/api/library') {
-    return json(res, 200, { dir: DOWNLOADS, files: await listLibrary() });
+    return json(res, 200, { dir: IS_PUBLIC ? null : DOWNLOADS, files: await listLibrary(cid) });
   }
 
   if (req.method === 'GET' && p === '/api/library/file') {
     const name = u.searchParams.get('name');
-    return serveLibraryFile(req, res, name, u.searchParams.get('dl') === '1');
+    return serveLibraryFile(req, res, cid, name, u.searchParams.get('dl') === '1');
   }
 
   if (req.method === 'POST' && p === '/api/library/delete') {
     const body = await readBody(req);
-    const target = safeLibraryPath(body.name);
+    const target = safeLibraryPath(cid, body.name);
     if (!target) return json(res, 400, { error: 'Nombre inválido.' });
     try {
       await fsp.unlink(target);
@@ -716,8 +799,9 @@ async function handle(req, res) {
   }
 
   if (req.method === 'POST' && p === '/api/reveal') {
+    if (IS_PUBLIC) return json(res, 403, { error: 'No disponible en la versión pública.' });
     const body = await readBody(req);
-    const target = body.name ? safeLibraryPath(body.name) : null;
+    const target = body.name ? safeLibraryPath(cid, body.name) : null;
     try {
       if (process.platform === 'win32') {
         if (target) spawn('explorer.exe', ['/select,', target], { detached: true }).unref();
@@ -741,12 +825,14 @@ async function handle(req, res) {
     if (!looksNetscape) {
       return json(res, 400, { error: 'El archivo no tiene formato cookies.txt (Netscape). Exporta las cookies con una extensión como «Get cookies.txt LOCALLY».' });
     }
-    await fsp.writeFile(COOKIES_FILE, content.replace(/\r\n/g, '\n'), 'utf8');
+    const file = cookiesPath(cid);
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    await fsp.writeFile(file, content.replace(/\r\n/g, '\n'), 'utf8');
     return json(res, 200, { ok: true });
   }
 
   if (req.method === 'DELETE' && p === '/api/cookies') {
-    await fsp.rm(COOKIES_FILE, { force: true });
+    await fsp.rm(cookiesPath(cid), { force: true });
     return json(res, 200, { ok: true });
   }
 
@@ -767,34 +853,73 @@ const server = http.createServer((req, res) => {
 server.requestTimeout = 5 * 60 * 1000;
 server.headersTimeout = 60 * 1000;
 
+// ---------------------------------------------------------------- limpieza
+async function cleanupOnce() {
+  if (!FILE_TTL_HOURS) return;
+  const cutoff = Date.now() - FILE_TTL_HOURS * 3600 * 1000;
+  const dirs = [DOWNLOADS];
+  if (IS_PUBLIC) {
+    const subs = await fsp.readdir(DOWNLOADS).catch(() => []);
+    for (const s of subs) dirs.push(path.join(DOWNLOADS, s));
+  }
+  for (const dir of dirs) {
+    const names = await fsp.readdir(dir).catch(() => []);
+    for (const name of names) {
+      const p = path.join(dir, name);
+      const st = await fsp.stat(p).catch(() => null);
+      if (!st || !st.isFile()) continue;
+      if (st.mtimeMs < cutoff) await fsp.rm(p, { force: true }).catch(() => {});
+    }
+    if (dir !== DOWNLOADS) {
+      const left = await fsp.readdir(dir).catch(() => []);
+      if (!left.length) await fsp.rmdir(dir).catch(() => {});
+    }
+  }
+  // cookies de sesión caducadas
+  const cookies = await fsp.readdir(COOKIES_DIR).catch(() => []);
+  for (const name of cookies) {
+    const p = path.join(COOKIES_DIR, name);
+    const st = await fsp.stat(p).catch(() => null);
+    if (st && st.mtimeMs < Date.now() - 24 * 3600 * 1000) await fsp.rm(p, { force: true }).catch(() => {});
+  }
+}
+
 async function boot() {
   await fsp.mkdir(DOWNLOADS, { recursive: true });
+  await fsp.mkdir(COOKIES_DIR, { recursive: true });
   await fsp.rm(TMP, { recursive: true, force: true }).catch(() => {});
   await fsp.mkdir(TMP, { recursive: true });
 
   checkFfmpeg().catch(() => {});
   ensureEngine().catch(() => {});
-
-  let port = START_PORT;
-  for (let i = 0; i < 20; i++) {
-    const free = await new Promise((resolve) => {
-      const probe = http.createServer();
-      probe.once('error', () => resolve(false));
-      probe.once('listening', () => probe.close(() => resolve(true)));
-      probe.listen(port, '127.0.0.1');
-    });
-    if (free) break;
-    port++;
+  if (FILE_TTL_HOURS) {
+    cleanupOnce().catch(() => {});
+    setInterval(() => cleanupOnce().catch(() => {}), 10 * 60 * 1000).unref();
   }
 
-  server.listen(port, '127.0.0.1', () => {
-    const url = `http://127.0.0.1:${port}`;
+  let port = START_PORT;
+  if (!IS_PUBLIC) {
+    for (let i = 0; i < 20; i++) {
+      const free = await new Promise((resolve) => {
+        const probe = http.createServer();
+        probe.once('error', () => resolve(false));
+        probe.once('listening', () => probe.close(() => resolve(true)));
+        probe.listen(port, '127.0.0.1');
+      });
+      if (free) break;
+      port++;
+    }
+  }
+
+  server.listen(port, HOST, () => {
+    const url = IS_PUBLIC ? `http://${HOST}:${port}` : `http://127.0.0.1:${port}`;
     console.log('');
     console.log('  InstaSave listo');
-    console.log(`  ${url}`);
+    console.log(`  ${url}${IS_PUBLIC ? '  (modo público)' : ''}`);
     console.log(`  Guardando en: ${DOWNLOADS}`);
+    if (FILE_TTL_HOURS) console.log(`  Borrado automático: ${FILE_TTL_HOURS} h · descargas simultáneas: ${MAX_JOBS}`);
     console.log('');
-    if (process.env.NO_OPEN !== '1') {
+    if (!IS_PUBLIC && process.env.NO_OPEN !== '1') {
       try {
         if (process.platform === 'win32') spawn('cmd', ['/c', 'start', '', url], { windowsHide: true, detached: true }).unref();
         else if (process.platform === 'darwin') spawn('open', [url], { detached: true }).unref();
