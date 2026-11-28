@@ -1,21 +1,23 @@
 # Dependencias (no hay, pero por si acaso)
 node_modules/
 
-# Motor descargado automáticamente al arrancar
+# Motor descargado automÃ¡ticamente al arrancar
 bin/
 
 # Descargas y archivos temporales
 descargas/
 .tmp/
 
-# Cookies de sesión: NUNCA subir esto
+# Cookies de sesiÃ³n: NUNCA subir esto
 cookies.txt
 *.cookies.txt
+.env
+.env.*
 
 # Sistema
 .DS_Store
 Thumbs.db
 *.log
 
-# Cookies por sesi�n (modo p�blico)
+# Cookies por sesión (modo público)
 .cookies/

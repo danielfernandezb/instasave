@@ -57,7 +57,7 @@ const ICON = {
 
 /* ---------------------------------------------------------------- estado */
 const state = {
-  settings: Object.assign({ cookies: 'none', quality: 'best' }, JSON.parse(localStorage.getItem('instasave') || '{}')),
+  settings: loadSettings(),
   info: null,
   busy: false,
   jobId: null,
@@ -69,8 +69,19 @@ const state = {
   ttlHours: 0,
 };
 
+function loadSettings() {
+  const defaults = { cookies: 'none', quality: 'best' };
+  try {
+    return { ...defaults, ...JSON.parse(localStorage.getItem('instasave') || '{}') };
+  } catch {
+    return defaults;
+  }
+}
+
 function saveSettings() {
-  localStorage.setItem('instasave', JSON.stringify(state.settings));
+  try {
+    localStorage.setItem('instasave', JSON.stringify(state.settings));
+  } catch { /* La sesión puede continuar sin persistir las preferencias. */ }
   const names = { none: 'no', firefox: 'Firefox', chrome: 'Chrome', edge: 'Edge', brave: 'Brave', opera: 'Opera', vivaldi: 'Vivaldi', file: 'archivo' };
   const q = { best: 'mejor', 1080: '1080p', 720: '720p', 480: '480p' };
   $('#settingsSub').textContent = `Cookies: ${names[state.settings.cookies] || 'no'} · Calidad: ${q[state.settings.quality] || 'mejor'}`;
@@ -111,16 +122,12 @@ function applyPublicUi() {
   publicUiApplied = true;
 
   const sel = $('#cookies');
-  [...sel.querySelectorAll('option')].forEach((o) => {
-    if (o.value !== 'none' && o.value !== 'file') o.remove();
-  });
-  if (!['none', 'file'].includes(state.settings.cookies)) {
-    state.settings.cookies = 'none';
-    saveSettings();
-  }
+  state.settings.cookies = 'none';
+  saveSettings();
+  sel.disabled = true;
   const hint = sel.closest('.field').querySelector('.field-hint');
   if (hint) {
-    hint.textContent = 'En la versión pública no se pueden leer las cookies de tu navegador: exporta un cookies.txt y súbelo aquí. Se guarda aislado para tu sesión y se borra a las 24 h.';
+    hint.textContent = 'Las cookies de Instagram solo están disponibles en modo local.';
   }
   $('#footerNote').innerHTML = state.ttlHours
     ? `Servicio público · los archivos se borran del servidor a las ${state.ttlHours} h`

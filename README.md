@@ -1,10 +1,8 @@
 # InstaSave
 
-Descargador local de **videos, reels, IGTV y fotos de Instagram** con una interfaz web. Pegas el enlace y listo: no hay servidores de terceros, todo se ejecuta en tu ordenador.
+Interfaz web en español para analizar enlaces de Instagram y guardar videos, reels, fotos y audio. InstaSave funciona en tu equipo y también ofrece un modo para alojarlo con Docker.
 
-![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933?logo=node.js&logoColor=white)
-![Sin dependencias](https://img.shields.io/badge/dependencias-0-blue)
-![Licencia](https://img.shields.io/badge/uso-personal-lightgrey)
+[![CI](https://github.com/danielfernandezb/instasave/actions/workflows/ci.yml/badge.svg)](https://github.com/danielfernandezb/instasave/actions/workflows/ci.yml)
 
 ## Características
 
@@ -15,11 +13,11 @@ Descargador local de **videos, reels, IGTV y fotos de Instagram** con una interf
 - Progreso en vivo (velocidad, ETA) y botón de cancelar.
 - Biblioteca de descargas: reproducir, descargar, mostrar en carpeta o borrar.
 - Pegado rápido del enlace del portapapeles.
-- Motor `yt-dlp` que se **descarga y actualiza solo**; usa `ffmpeg` si está en el PATH.
+- Instalación automática de `yt-dlp` si no está disponible y actualización manual desde Ajustes en modo local.
 
 ## Requisitos
 
-- [Node.js](https://nodejs.org) 18 o superior.
+- [Node.js](https://nodejs.org) 18 o superior. Las pruebas de CI cubren las versiones 22 y 24.
 - `ffmpeg` en el PATH *(opcional: solo para MP3 y para unir video + audio)*.
 - Conexión a internet la primera vez, para bajar `yt-dlp`.
 
@@ -39,7 +37,7 @@ Doble clic en **`Iniciar InstaSave.bat`**. Se abre el navegador en <http://127.0
 ```bash
 git clone https://github.com/danielfernandezb/instasave.git
 cd instasave
-node server.js
+npm start
 ```
 
 Luego abre <http://127.0.0.1:4321>.
@@ -52,7 +50,7 @@ Los archivos quedan en la carpeta `descargas/`.
 
 ## Si Instagram pide iniciar sesión
 
-Instagram bloquea la mayoría del contenido para visitantes sin sesión. La solución es usar las cookies de tu navegador:
+Si Instagram exige iniciar sesión, puedes usar las cookies de tu navegador en modo local.
 
 1. Abre **Ajustes** en la app.
 2. En **Cookies de sesión** elige el navegador donde tengas la sesión de Instagram iniciada.
@@ -67,6 +65,33 @@ Instagram bloquea la mayoría del contenido para visitantes sin sesión. La solu
 3. En Ajustes elige **Archivo cookies.txt** y cárgalo.
 
 > `cookies.txt` está en `.gitignore`: contiene tu sesión, nunca debe subirse a un repositorio.
+
+## Ejecutar con Docker
+
+```bash
+docker compose up --build
+```
+
+Abre <http://localhost:8080>. Docker y la configuración de Render ejecutan el servidor en modo público. Cada navegador tiene una biblioteca propia y los archivos descargados se eliminan, por defecto, a las 3 horas. Las opciones de sesión de Instagram están reservadas al modo local. El contenido que exige iniciar sesión puede quedar inaccesible desde el servicio alojado.
+
+| Variable | Valor por defecto | Uso |
+| --- | --- | --- |
+| `PUBLIC_MODE` | `0` local, `1` en Docker | Activa bibliotecas por sesión y restringe las operaciones locales. |
+| `HOST` | `127.0.0.1` local, `0.0.0.0` público | Dirección de escucha. |
+| `PORT` | `4321` local, `8080` en Docker | Puerto HTTP. |
+| `FILE_TTL_HOURS` | `0` local, `3` público | Horas de retención. Usa `0` para conservar los archivos. |
+| `MAX_CONCURRENT_JOBS` | `4` local, `2` público | Límite simultáneo de descargas y, por separado, de análisis. |
+| `RATE_LIMIT_PER_MIN` | `120` local, `12` público | Peticiones de análisis, descarga y miniatura por minuto y dirección de conexión. Detrás de un proxy, sus visitantes pueden compartir el límite. |
+| `YTDLP_PATH` | Automático | Ruta a una instalación propia de `yt-dlp`. |
+
+## Desarrollo
+
+```bash
+npm run check
+npm test
+```
+
+Las pruebas HTTP arrancan un servidor en un puerto temporal y se ejecutan sin contactar a Instagram. Para informar un fallo, indica el sistema operativo, la versión de Node.js y los pasos para reproducirlo. Elimina las cookies y cualquier dato personal de los registros que compartas.
 
 ## Estructura
 
@@ -90,10 +115,8 @@ descargas/             Archivos descargados (ignorado por git)
 | `GET` | `/api/job/:id` | Progreso de la descarga |
 | `POST` | `/api/job/:id/cancel` | Cancela la descarga |
 | `GET` | `/api/library` | Archivos en `descargas/` |
-| `POST` | `/api/cookies` | Guarda un `cookies.txt` |
-| `POST` | `/api/update` | Actualiza `yt-dlp` |
-
-El servidor escucha **solo en `127.0.0.1`** y únicamente acepta enlaces de Instagram.
+| `POST` | `/api/cookies` | Guarda un `cookies.txt` en modo local |
+| `POST` | `/api/update` | Actualiza `yt-dlp` en modo local |
 
 ## Aviso
 

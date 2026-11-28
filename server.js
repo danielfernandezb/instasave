@@ -11,6 +11,7 @@ const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
+const { pipeline } = require('node:stream/promises');
 
 // ---------------------------------------------------------------- rutas
 const ROOT = __dirname;
@@ -41,7 +42,9 @@ let ffmpegOk = false;
 const jobs = new Map();
 const thumbCache = new Map();
 const rateHits = new Map();
-const MAX_THUMBS = 120;
+const MAX_THUMBS = 32;
+const MAX_THUMB_BYTES = 2 * 1024 * 1024;
+let activeInfoRequests = 0;
 
 // ---------------------------------------------------------------- helpers
 const json = (res, code, obj) => {
@@ -74,8 +77,7 @@ function clientId(req, res) {
 }
 
 function clientIp(req) {
-  const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-  return fwd || req.socket.remoteAddress || 'desconocido';
+  return req.socket.remoteAddress || 'desconocido';
 }
 
 function allowRequest(ip) {
@@ -107,15 +109,23 @@ function runningJobs() {
   return n;
 }
 
+function requestError(status, message) {
+  return Object.assign(new Error(message), { status });
+}
+
 function readBody(req, limit = 2 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
+    const contentType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    if (contentType !== 'application/json') {
+      req.resume();
+      return reject(requestError(415, 'Envía el cuerpo como application/json.'));
+    }
     let size = 0;
     const chunks = [];
     req.on('data', (c) => {
       size += c.length;
       if (size > limit) {
-        reject(new Error('Cuerpo de la petición demasiado grande'));
-        req.destroy();
+        reject(requestError(413, 'Cuerpo de la petición demasiado grande.'));
         return;
       }
       chunks.push(c);
@@ -123,9 +133,13 @@ function readBody(req, limit = 2 * 1024 * 1024) {
     req.on('end', () => {
       try {
         const raw = Buffer.concat(chunks).toString('utf8');
-        resolve(raw ? JSON.parse(raw) : {});
+        const body = raw ? JSON.parse(raw) : {};
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          throw new Error('Se esperaba un objeto JSON');
+        }
+        resolve(body);
       } catch {
-        reject(new Error('JSON inválido'));
+        reject(requestError(400, 'Se esperaba un objeto JSON válido.'));
       }
     });
     req.on('error', reject);
@@ -175,7 +189,7 @@ async function downloadEngine() {
   engine.progress = 0;
   console.log('→ Descargando yt-dlp…');
   await fsp.mkdir(BIN_DIR, { recursive: true });
-  const res = await fetch(YTDLP_URL, { redirect: 'follow' });
+  const res = await fetch(YTDLP_URL, { signal: AbortSignal.timeout(120000) });
   if (!res.ok) throw new Error(`No se pudo descargar yt-dlp (HTTP ${res.status})`);
   const total = Number(res.headers.get('content-length') || 0);
   const tmpFile = YTDLP + '.part';
@@ -196,7 +210,17 @@ async function downloadEngine() {
 }
 
 async function ensureEngine(force = false) {
+  if (engine.pending) return engine.pending;
   if (engine.state === 'ready' && !force) return;
+  engine.pending = prepareEngine(force);
+  try {
+    await engine.pending;
+  } finally {
+    delete engine.pending;
+  }
+}
+
+async function prepareEngine(force) {
   engine.state = 'checking';
   engine.message = 'Comprobando motor…';
   try {
@@ -242,12 +266,12 @@ function normalizeInstagramUrl(input) {
   let u;
   try { u = new URL(s); } catch { return null; }
   if (!/^https?:$/.test(u.protocol)) return null;
-  if (!IG_HOSTS.has(u.hostname.toLowerCase())) return null;
+  if (!IG_HOSTS.has(u.hostname.toLowerCase()) || u.username || u.password || u.port) return null;
   return u.toString();
 }
 
 function cookiesArgs(cookies, id) {
-  if (!cookies || cookies === 'none') return [];
+  if (IS_PUBLIC || !cookies || cookies === 'none') return [];
   if (cookies === 'file') {
     const file = cookiesPath(id);
     return fs.existsSync(file) ? ['--cookies', file] : [];
@@ -353,7 +377,7 @@ async function extractInfo(url, cookies, cid) {
 
   // Carrusel: resolver entradas "perezosas" para tener miniatura y tipo.
   const items = [];
-  const list = entries.slice(0, 12);
+  const list = (entries || []).slice(0, 12);
   for (const e of list) {
     let item = toItem(e, e.url);
     const needsResolve = !item.thumbnail || (!e.formats && (e._type === 'url' || e._type === 'playlist'));
@@ -379,7 +403,7 @@ async function extractInfo(url, cookies, cid) {
     author: data.uploader || data.channel || data.creator || (items[0] && items[0].author) || '',
     thumbnail: pickThumb(data) || (items[0] && items[0].thumbnail) || null,
     duration: Number(data.duration) || 0,
-    count: entries.length,
+    count: entries?.length || 0,
     url,
     items,
   };
@@ -572,8 +596,11 @@ async function proxyThumb(res, rawUrl) {
   let u;
   try { u = new URL(rawUrl); } catch { return text(res, 400, 'URL inválida'); }
   const host = u.hostname.toLowerCase();
-  const ok = host.endsWith('cdninstagram.com') || host.endsWith('fbcdn.net') || host.endsWith('instagram.com');
-  if (!ok) return text(res, 403, 'Host no permitido');
+  const ok = ['cdninstagram.com', 'fbcdn.net', 'instagram.com']
+    .some((domain) => host === domain || host.endsWith('.' + domain));
+  if (!ok || u.protocol !== 'https:' || u.port || u.username || u.password) {
+    return text(res, 403, 'URL de miniatura no permitida');
+  }
 
   const key = rawUrl;
   if (thumbCache.has(key)) {
@@ -584,16 +611,29 @@ async function proxyThumb(res, rawUrl) {
 
   try {
     const r = await fetch(rawUrl, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(10000),
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
         Referer: 'https://www.instagram.com/',
         Accept: 'image/avif,image/webp,image/png,image/jpeg,*/*',
       },
     });
-    if (!r.ok) return text(res, 502, 'No se pudo cargar la miniatura');
-    const buf = Buffer.from(await r.arrayBuffer());
-    const type = r.headers.get('content-type') || 'image/jpeg';
-    if (thumbCache.size > MAX_THUMBS) thumbCache.clear();
+    const type = (r.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (!r.ok || !r.body || !['image/jpeg', 'image/png', 'image/webp', 'image/avif', 'image/gif'].includes(type) ||
+        Number(r.headers.get('content-length')) > MAX_THUMB_BYTES) {
+      await r.body?.cancel();
+      return text(res, 502, 'No se pudo cargar la miniatura');
+    }
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of r.body) {
+      size += chunk.length;
+      if (size > MAX_THUMB_BYTES) return text(res, 502, 'La miniatura es demasiado grande');
+      chunks.push(chunk);
+    }
+    const buf = Buffer.concat(chunks, size);
+    if (thumbCache.size >= MAX_THUMBS) thumbCache.delete(thumbCache.keys().next().value);
     thumbCache.set(key, { data: buf, type });
     res.writeHead(200, { 'Content-Type': type, 'Content-Length': buf.length, 'Cache-Control': 'public, max-age=86400' });
     res.end(buf);
@@ -657,12 +697,12 @@ async function serveLibraryFile(req, res, cid, name, download) {
       }
       end = Math.min(end, st.size - 1);
       res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Content-Length': end - start + 1 });
-      return fs.createReadStream(p, { start, end }).pipe(res);
+      return pipeline(fs.createReadStream(p, { start, end }), res);
     }
   }
 
   res.writeHead(200, { ...headers, 'Content-Length': st.size });
-  fs.createReadStream(p).pipe(res);
+  return pipeline(fs.createReadStream(p), res);
 }
 
 async function listLibrary(cid) {
@@ -680,11 +720,11 @@ async function listLibrary(cid) {
 }
 
 // ---------------------------------------------------------------- estáticos
-async function serveStatic(res, pathname) {
+async function serveStatic(req, res, pathname) {
   let rel = pathname === '/' ? '/index.html' : pathname;
   try { rel = decodeURIComponent(rel); } catch { return text(res, 400, 'Ruta inválida'); }
   const file = path.normalize(path.join(PUBLIC, rel));
-  if (!file.startsWith(PUBLIC)) return text(res, 403, 'Prohibido');
+  if (!file.startsWith(PUBLIC + path.sep)) return text(res, 403, 'Prohibido');
   const st = await fsp.stat(file).catch(() => null);
   if (!st || !st.isFile()) return text(res, 404, 'No encontrado');
   const ext = path.extname(file).toLowerCase();
@@ -693,12 +733,13 @@ async function serveStatic(res, pathname) {
     'Content-Length': st.size,
     'Cache-Control': 'no-cache',
   });
-  fs.createReadStream(file).pipe(res);
+  if (req.method === 'HEAD') return res.end();
+  return pipeline(fs.createReadStream(file), res);
 }
 
 // ---------------------------------------------------------------- servidor
 async function handle(req, res) {
-  const u = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const u = new URL(req.url, 'http://localhost');
   const p = u.pathname;
   const cid = clientId(req, res);
   const ip = clientIp(req);
@@ -707,7 +748,7 @@ async function handle(req, res) {
     return json(res, 200, {
       engine: { state: engine.state, message: engine.message, version: engine.version, progress: engine.progress },
       ffmpeg: ffmpegOk,
-      hasCookiesFile: fs.existsSync(cookiesPath(cid)),
+      hasCookiesFile: !IS_PUBLIC && fs.existsSync(cookiesPath(cid)),
       downloadsDir: IS_PUBLIC ? null : DOWNLOADS,
       platform: process.platform,
       publicMode: IS_PUBLIC,
@@ -723,6 +764,7 @@ async function handle(req, res) {
   }
 
   if (req.method === 'GET' && p === '/api/thumb') {
+    if (!allowRequest(ip)) return text(res, 429, 'Demasiadas peticiones.');
     const target = u.searchParams.get('u');
     if (!target) return text(res, 400, 'Falta el parámetro u');
     return proxyThumb(res, target);
@@ -734,11 +776,17 @@ async function handle(req, res) {
     const body = await readBody(req);
     const url = normalizeInstagramUrl(body.url);
     if (!url) return json(res, 400, { error: 'Pega un enlace válido de Instagram (publicación, reel o IGTV).' });
+    if (activeInfoRequests >= MAX_JOBS) {
+      return json(res, 429, { error: 'Hay demasiados análisis en curso. Inténtalo en unos segundos.' });
+    }
+    activeInfoRequests++;
     try {
       const info = await extractInfo(url, body.cookies, cid);
       return json(res, 200, info);
     } catch (e) {
       return json(res, 422, { error: friendlyError(e.message) });
+    } finally {
+      activeInfoRequests--;
     }
   }
 
@@ -818,6 +866,7 @@ async function handle(req, res) {
   }
 
   if (req.method === 'POST' && p === '/api/cookies') {
+    if (IS_PUBLIC) return json(res, 403, { error: 'Las cookies solo están disponibles en modo local.' });
     const body = await readBody(req);
     const content = String(body.content || '');
     if (!content.trim()) return json(res, 400, { error: 'El archivo está vacío.' });
@@ -827,26 +876,29 @@ async function handle(req, res) {
     }
     const file = cookiesPath(cid);
     await fsp.mkdir(path.dirname(file), { recursive: true });
-    await fsp.writeFile(file, content.replace(/\r\n/g, '\n'), 'utf8');
+    await fsp.writeFile(file, content.replace(/\r\n/g, '\n'), { encoding: 'utf8', mode: 0o600 });
     return json(res, 200, { ok: true });
   }
 
   if (req.method === 'DELETE' && p === '/api/cookies') {
+    if (IS_PUBLIC) return json(res, 403, { error: 'Las cookies solo están disponibles en modo local.' });
     await fsp.rm(cookiesPath(cid), { force: true });
     return json(res, 200, { ok: true });
   }
 
   if (p.startsWith('/api/')) return json(res, 404, { error: 'Ruta no encontrada.' });
 
-  if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(res, p);
+  if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(req, res, p);
   return text(res, 405, 'Método no permitido');
 }
 
 const server = http.createServer((req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   handle(req, res).catch((e) => {
+    if (res.destroyed) return;
+    if (e.status && !res.headersSent) return json(res, e.status, { error: e.message });
     console.error('Error en petición:', e);
-    if (!res.headersSent) json(res, 500, { error: e.message || 'Error interno' });
+    if (!res.headersSent) json(res, 500, { error: 'Error interno del servidor.' });
     else res.end();
   });
 });
@@ -934,4 +986,11 @@ async function boot() {
   });
 }
 
-boot();
+if (require.main === module) {
+  boot().catch((error) => {
+    console.error('No se pudo iniciar InstaSave:', error.message);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = server;

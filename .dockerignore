@@ -6,5 +6,8 @@ descargas
 .tmp
 .cookies
 cookies.txt
+*.cookies.txt
+.env
+.env.*
 *.md
 .vscode
