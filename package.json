@@ -1,0 +1,13 @@
+{
+  "name": "instasave",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Descargador local de videos de Instagram a partir de un enlace",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

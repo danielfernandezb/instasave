@@ -1,0 +1,18 @@
+# Dependencias (no hay, pero por si acaso)
+node_modules/
+
+# Motor descargado automáticamente al arrancar
+bin/
+
+# Descargas y archivos temporales
+descargas/
+.tmp/
+
+# Cookies de sesión: NUNCA subir esto
+cookies.txt
+*.cookies.txt
+
+# Sistema
+.DS_Store
+Thumbs.db
+*.log

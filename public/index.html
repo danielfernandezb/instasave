@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>InstaSave · Descargar videos de Instagram</title>
+<meta name="description" content="Descarga videos, reels y fotos de Instagram pegando el enlace. App local y privada.">
+<link rel="stylesheet" href="/styles.css">
+<link rel="icon" href="/favicon.svg">
+</head>
+<body>
+<div class="bg" aria-hidden="true">
+  <span class="blob b1"></span>
+  <span class="blob b2"></span>
+  <span class="blob b3"></span>
+  <span class="grid"></span>
+</div>
+
+<header class="top">
+  <div class="brand">
+    <div class="logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="3" width="18" height="18" rx="5"/>
+        <circle cx="12" cy="12" r="4"/>
+        <circle cx="17.2" cy="6.8" r="1" fill="currentColor" stroke="none"/>
+      </svg>
+    </div>
+    <div class="brand-text">
+      <h1>InstaSave</h1>
+      <p>Pega un enlace y descárgalo</p>
+    </div>
+  </div>
+  <div class="engine" id="engine" title="Estado del motor de descarga">
+    <span class="dot"></span>
+    <span id="engineText">Conectando…</span>
+  </div>
+</header>
+
+<main>
+  <section class="card search" aria-label="Buscar enlace">
+    <label for="url">Enlace de Instagram</label>
+    <div class="row">
+      <div class="input-wrap">
+        <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/>
+          <path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>
+        </svg>
+        <input id="url" type="url" inputmode="url" autocomplete="off" spellcheck="false"
+               placeholder="https://www.instagram.com/reel/…" aria-describedby="hint">
+      </div>
+      <button id="paste" class="ghost" type="button" title="Pegar desde el portapapeles">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="8" y="3" width="8" height="4" rx="1.5"/>
+          <path d="M16 5h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"/>
+        </svg>
+        <span>Pegar</span>
+      </button>
+      <button id="analyze" class="primary" type="button">
+        <span>Analizar</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M5 12h14M13 6l6 6-6 6"/>
+        </svg>
+      </button>
+    </div>
+    <p class="hint" id="hint">Publicaciones, reels, IGTV y carruseles. También fotos.</p>
+  </section>
+
+  <section class="card preview hidden" id="preview" aria-live="polite"></section>
+
+  <section class="card progress hidden" id="progressCard" aria-live="polite"></section>
+
+  <section class="card settings" id="settingsCard">
+    <button class="settings-toggle" id="settingsToggle" type="button" aria-expanded="false">
+      <span class="settings-title">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>
+        </svg>
+        Ajustes
+      </span>
+      <span class="settings-sub" id="settingsSub">Cookies: no · Calidad: mejor</span>
+      <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M6 9l6 6 6-6"/>
+      </svg>
+    </button>
+
+    <div class="settings-body hidden" id="settingsBody">
+      <div class="field">
+        <label for="cookies">Cookies de sesión</label>
+        <select id="cookies">
+          <option value="none">No usar cookies</option>
+          <option value="firefox">Firefox (recomendado)</option>
+          <option value="chrome">Chrome</option>
+          <option value="edge">Edge</option>
+          <option value="brave">Brave</option>
+          <option value="opera">Opera</option>
+          <option value="vivaldi">Vivaldi</option>
+          <option value="file">Archivo cookies.txt</option>
+        </select>
+        <p class="field-hint">Instagram casi siempre pide sesión iniciada. Si el navegador está abierto con tu cuenta, elige Firefox; en Chrome/Edge recientes la extracción puede fallar por el cifrado de Windows.</p>
+      </div>
+
+      <div class="field" id="cookieFileField" hidden>
+        <label for="cookieFile">Archivo cookies.txt (formato Netscape)</label>
+        <div class="file-row">
+          <input id="cookieFile" type="file" accept=".txt,text/plain">
+          <button id="clearCookies" class="ghost small" type="button" hidden>Quitar</button>
+        </div>
+        <p class="field-hint" id="cookieFileStatus">Exporta las cookies con una extensión como «Get cookies.txt LOCALLY».</p>
+      </div>
+
+      <div class="field">
+        <label for="quality">Calidad del video</label>
+        <select id="quality">
+          <option value="best">La mejor disponible</option>
+          <option value="1080">Hasta 1080p</option>
+          <option value="720">Hasta 720p</option>
+          <option value="480">Hasta 480p</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label>Carpeta de descargas</label>
+        <div class="path-box">
+          <code id="downloadsDir">…</code>
+          <button id="openFolder" class="ghost small" type="button">Abrir</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>Motor de descarga</label>
+        <div class="path-box">
+          <code id="engineInfo">…</code>
+          <button id="updateEngine" class="ghost small" type="button">Actualizar</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card library">
+    <div class="library-head">
+      <h2>Descargas recientes</h2>
+      <button id="refreshLibrary" class="ghost small" type="button">Actualizar</button>
+    </div>
+    <ul id="libraryList" class="library-list">
+      <li class="empty">Todavía no has descargado nada.</li>
+    </ul>
+  </section>
+</main>
+
+<footer>
+  <span>Se ejecuta solo en tu equipo · los archivos se guardan en <code>descargas/</code></span>
+</footer>
+
+<div id="toasts" class="toasts" aria-live="assertive"></div>
+
+<script src="/app.js"></script>
+</body>
+</html>
